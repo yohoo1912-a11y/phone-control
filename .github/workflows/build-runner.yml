@@ -53,6 +53,11 @@ jobs:
           cp -R "$APP" out/Payload/
           # Debug symbols inside PlugIns trip up re-signing tools.
           find out/Payload -name '*.dSYM' -prune -exec rm -rf {} +
+          # Impactor signs .app/.appex/.framework/.dylib but skips .xctest, and iOS then
+          # refuses to load the unsigned test code. Ship the test bundle as a framework;
+          # windows/phone.py points XCTest at this path.
+          R=out/Payload/maestro-driver-iosUITests-Runner.app
+          mv "$R/PlugIns/maestro-driver-iosUITests.xctest" "$R/Frameworks/maestro-driver-iosUITests.framework"
           (cd out && zip -qry runner.ipa Payload)
           ls -la out/runner.ipa
 

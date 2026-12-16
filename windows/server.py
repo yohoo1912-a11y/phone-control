@@ -18,8 +18,16 @@ import json
 import logging
 import logging.handlers
 import sys
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# Under pythonw.exe (the hidden autostart) there is no console: stdout/stderr
+# are None and uvicorn's logging setup crashes on them.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
 from typing import Any, Literal, Optional
 
 import uvicorn

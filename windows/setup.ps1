@@ -19,7 +19,9 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Venv = Join-Path $Here ".venv"
+# Short path on purpose: deep folders push the venv's DLL paths past Windows'
+# 260-character limit ("DLL load failed ... filename or extension is too long").
+$Venv = Join-Path $env:USERPROFILE ".iphone-mcp\venv"
 $Py = Join-Path $Venv "Scripts\python.exe"
 $PyW = Join-Path $Venv "Scripts\pythonw.exe"
 $ConfigPath = Join-Path $Here "config.json"
@@ -42,12 +44,15 @@ if (-not (Test-Path $Py)) {
 $udid = $null
 if (-not $SkipPair) {
     Step "Pairing with the iPhone over USB (keep it unlocked; tap Trust if asked)"
+    # Python logs to stderr; in PowerShell 5.1 that would trip ErrorAction Stop.
+    $ErrorActionPreference = "Continue"
     $info = & $Py -m pymobiledevice3 lockdown info 2>$null | Out-String
     if (-not $info) { throw "No iPhone found over USB. Plug it in, unlock it, tap Trust, and re-run." }
     $j = $info | ConvertFrom-Json
     $udid = $j.UniqueDeviceID
     Write-Host "Found $($j.DeviceName) ($($j.ProductType), iOS $($j.ProductVersion)) UDID $udid"
-    & $Py -m pymobiledevice3 lockdown remotepairing --pair | Out-Null
+    & $Py -m pymobiledevice3 lockdown remotepairing --pair 2>$null | Out-Null
+    $ErrorActionPreference = "Stop"
     if (-not (Test-Path "$env:USERPROFILE\.pymobiledevice3\remote_$udid.plist")) { throw "RemotePairing record was not written." }
     Write-Host "RemotePairing record saved."
 }

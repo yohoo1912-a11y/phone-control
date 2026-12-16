@@ -4,7 +4,8 @@ phone.py: keep an iPhone drivable from Windows, with no admin rights.
   PC ──Tailscale──► phone:49152  RemotePairing → userspace CoreDevice tunnel (pymobiledevice3)
                                   ├─ mount the Developer Disk Image if a reboot dropped it
                                   └─ start the XCUITest runner (testmanagerd), test testHttpServer
-  PC ──Tailscale──► phone:22087  the runner's HTTP API (tap, swipe, type, screenshot, tree …)
+  PC ──tunnel──► phone:22087  the runner's HTTP API (tap, swipe, type, screenshot, tree …),
+                             via a 127.0.0.1 relay inside this process
 
 Everything runs in the server's asyncio loop. The tunnel lives as long as this
 process; the runner lives as long as its XCTest session (the task below).
@@ -24,7 +25,7 @@ from PIL import Image as PILImage
 
 from pymobiledevice3.exceptions import AlreadyMountedError, DeveloperModeIsNotEnabledError
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
-from pymobiledevice3.services.dvt.testmanaged.xcuitest import TestConfig, XCUITestService
+from pymobiledevice3.services.dvt.testmanaged.xcuitest import NSURL, TestConfig, XCUITestService
 from pymobiledevice3.services.installation_proxy import InstallationProxyService
 from pymobiledevice3.services.mobile_image_mounter import auto_mount
 
@@ -33,6 +34,7 @@ log = logging.getLogger("phone")
 RUNNER_PORT = 22087
 PAIRING_PORT = 49152
 TEST_TO_RUN = "maestro_driver_iosUITests/testHttpServer"
+TEST_BUNDLE_REL = "Frameworks/maestro-driver-iosUITests.framework"
 TESTMANAGERD = "com.apple.dt.testmanagerd.remote"
 RUNNER_START_TIMEOUT = 75.0
 
@@ -85,7 +87,11 @@ _CONTAINERS = {"Other", "Group", "Window", "Application", "ScrollView", "Table",
 class Phone:
     def __init__(self, cfg: PhoneConfig) -> None:
         self.cfg = cfg
-        self.base = f"http://{cfg.address}:{RUNNER_PORT}"
+        # The runner is reached through the Apple tunnel, not the phone's Tailscale IP: iOS's
+        # Tailscale app doesn't hand inbound connections to other apps. A loopback relay
+        # (started once the tunnel is up) pipes each connection to the runner's port.
+        self.base = ""
+        self.relay: Optional[asyncio.base_events.Server] = None
         if len(cfg.runner_token) < 32:
             raise ValueError("runner_token missing or too short in config.json (re-run setup.ps1)")
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=4.0),
@@ -103,6 +109,8 @@ class Phone:
 
     # ── health ────────────────────────────────────────────────────────────
     async def runner_alive(self) -> bool:
+        if self.rsd is None or not self.base:
+            return False
         try:
             r = await self.http.get(f"{self.base}/deviceInfo", timeout=4.0)
             if r.status_code == 200:
@@ -184,6 +192,39 @@ class Phone:
                 "unlock it once. If this keeps happening, re-pair it over USB (see windows/README.md).") from e
         self.tunnel = tunnel
         log.info("tunnel up (iOS %s)", self.rsd.product_version)
+        await self._start_relay()
+
+    async def _start_relay(self) -> None:
+        if self.relay is None:
+            self.relay = await asyncio.start_server(self._relay_conn, "127.0.0.1", 0)
+            port = self.relay.sockets[0].getsockname()[1]
+            self.base = f"http://127.0.0.1:{port}"
+            log.info("runner relay on %s", self.base)
+
+    async def _relay_conn(self, creader: asyncio.StreamReader, cwriter: asyncio.StreamWriter) -> None:
+        rsd = self.rsd
+        if rsd is None:
+            cwriter.close()
+            return
+        try:
+            dreader, dwriter = await asyncio.wait_for(
+                rsd.open_connection(rsd.service.address[0], RUNNER_PORT), 8)
+        except Exception:
+            cwriter.close()
+            return
+
+        async def pump(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+            try:
+                while data := await r.read(65536):
+                    w.write(data)
+                    await w.drain()
+            except Exception:
+                pass
+            finally:
+                with contextlib.suppress(Exception):
+                    w.close()
+
+        await asyncio.gather(pump(creader, dwriter), pump(dreader, cwriter))
 
     async def _ensure_ddi(self) -> None:
         if self._has_testmanagerd():
@@ -231,8 +272,21 @@ class Phone:
                 await self.session
         cfg = await TestConfig.create_for(self.rsd, self.runner_bundle)
         cfg.tests_to_run = [TEST_TO_RUN]
+        # Impactor only signs .app/.appex/.framework/.dylib, so the build ships the
+        # test bundle as Frameworks/<name>.framework instead of PlugIns/<name>.xctest.
+        app_path = cfg.runner_app_info["Path"]
+        test_bundle_url = f"file://{app_path}/{TEST_BUNDLE_REL}"
+        plain = cfg.to_xctestconfiguration
+
+        def to_xctestconfiguration(*a, **kw):
+            x = plain(*a, **kw)
+            x._config["testBundleURL"] = NSURL(None, test_bundle_url)
+            return x
+
+        cfg.to_xctestconfiguration = to_xctestconfiguration
         cfg.runner_app_env = {"RUNNER_TOKEN": self.cfg.runner_token, "HOST_NAME": "windows", "HOST_PLATFORM": "win32",
-                              "HOST_ARMED_ISO": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                              "HOST_ARMED_ISO": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                              "XCTestBundlePath": f"{app_path}/{TEST_BUNDLE_REL}"}
         svc = XCUITestService(self.rsd)
         self.session = asyncio.create_task(svc.run(cfg), name="xctest-session")
         self.session.add_done_callback(self._session_ended)
@@ -279,6 +333,8 @@ class Phone:
 
     async def close(self) -> None:
         await self._drop_tunnel()
+        if self.relay is not None:
+            self.relay.close()
         await self.http.aclose()
 
     # ── runner calls ──────────────────────────────────────────────────────

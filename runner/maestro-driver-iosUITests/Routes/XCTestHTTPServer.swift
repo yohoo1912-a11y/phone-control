@@ -57,7 +57,8 @@ struct XCTestHTTPServer {
         let actualPort = port ?? 22087
         NSLog("[XCTestHTTPServer] PORT env var: %@", ProcessInfo.processInfo.environment["PORT"] ?? "nil")
         NSLog("[XCTestHTTPServer] Using port: %d", actualPort)
-        let server = HTTPServer(address: try .inet(ip4: "0.0.0.0", port: actualPort), timeout: 100)
+        // Dual-stack: the host reaches the runner over the Apple device tunnel, which is IPv6-only.
+        let server = HTTPServer(port: actualPort, timeout: 100)
         // The port is open on every interface (Wi-Fi included), so every request
         // must carry the token the host put in the launch environment. No token
         // in the environment means no access at all, never open access.
