@@ -292,6 +292,16 @@ async def keep_warm() -> None:
             backoff = min(backoff * 2, 900)
 
 
+# ── idle stop: end the session when unused, so the phone's "Automation Running" banner goes ──
+async def idle_stop(idle_seconds: float) -> None:
+    while True:
+        await asyncio.sleep(5)
+        try:
+            await phone.stop_if_idle(idle_seconds)
+        except Exception:
+            log.exception("idle stop failed")
+
+
 def build_app():
     secret = CONFIG["secret"]
     host = CONFIG.get("public_host", "")
@@ -310,7 +320,12 @@ def build_app():
 
     @asynccontextmanager
     async def lifespan(a):
-        task = asyncio.create_task(keep_warm()) if CONFIG.get("keep_warm", True) else None
+        # keep_warm and idle stop pull opposite ways: idle stop wins when both are set.
+        idle = float(CONFIG.get("idle_stop_seconds", 60))
+        if idle > 0:
+            task = asyncio.create_task(idle_stop(idle))
+        else:
+            task = asyncio.create_task(keep_warm()) if CONFIG.get("keep_warm", True) else None
         async with inner(a):
             yield
         if task:

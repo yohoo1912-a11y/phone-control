@@ -105,6 +105,7 @@ class Phone:
         self.elements: dict[int, Element] = {}
         self.apps: dict[str, str] = {}               # bundle id → display name
         self.last_ok = 0.0
+        self.last_used = 0.0                         # last tool call (monotonic)
         self.last_error: Optional[str] = None
 
     # ── health ────────────────────────────────────────────────────────────
@@ -144,6 +145,7 @@ class Phone:
     # ── bring-up ──────────────────────────────────────────────────────────
     async def ensure_ready(self) -> None:
         """Make the runner answer, building whatever is missing. Cheap when already up."""
+        self.last_used = time.monotonic()
         if time.monotonic() - self.last_ok < 10 and self.session and not self.session.done():
             return
         async with self.lock:
@@ -330,6 +332,24 @@ class Phone:
                 await asyncio.wait_for(self.tunnel.aclose(), 5)
         self.tunnel = None
         self.rsd = None
+
+    async def stop_if_idle(self, idle_seconds: float) -> bool:
+        """End the XCTest session after idle_seconds without a tool call, so iOS removes its
+        "Automation Running" banner. The next tool call starts it again (~10 s)."""
+        if not (self.session and not self.session.done()):
+            return False
+        if time.monotonic() - self.last_used < idle_seconds:
+            return False
+        async with self.lock:
+            if not (self.session and not self.session.done()) or \
+                    time.monotonic() - self.last_used < idle_seconds:
+                return False
+            self.session.cancel()
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(self.session, 5)
+            self.last_ok = 0.0
+            log.info("idle for %ds: runner session stopped", idle_seconds)
+            return True
 
     async def close(self) -> None:
         await self._drop_tunnel()
