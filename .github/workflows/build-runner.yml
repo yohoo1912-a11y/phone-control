@@ -51,6 +51,8 @@ jobs:
           ls "$APP/Frameworks" "$APP/PlugIns"
           mkdir -p out/Payload
           cp -R "$APP" out/Payload/
+          # Debug symbols inside PlugIns trip up re-signing tools.
+          find out/Payload -name '*.dSYM' -prune -exec rm -rf {} +
           (cd out && zip -qry runner.ipa Payload)
           ls -la out/runner.ipa
 
