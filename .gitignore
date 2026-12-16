@@ -39,3 +39,11 @@ __pycache__/
 
 # Eval results (evidence stays local; summaries can be committed deliberately)
 evals/results/
+
+# Windows server
+windows/config.json
+windows/connector-url.txt
+windows/logs/
+windows/.venv/
+dist/
+__pycache__/

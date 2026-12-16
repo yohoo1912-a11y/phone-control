@@ -1,0 +1,55 @@
+# Builds the on-phone XCUITest runner as an UNSIGNED .ipa on a GitHub macOS
+# runner. Signing happens on Windows: Impactor (or Sideloadly) re-signs it with
+# your Apple ID while installing it on the phone. No Mac needed.
+#
+# Get the file:  gh run download --name runner-ipa --dir dist
+name: Build runner IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "runner/**"
+      - ".github/workflows/build-runner.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Build for testing (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing \
+            -project runner/maestro-driver-ios.xcodeproj \
+            -scheme maestro-driver-ios \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -n 40
+
+      - name: Package runner.ipa
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Debug-iphoneos/maestro-driver-iosUITests-Runner.app
+          test -d "$APP" || { echo "missing $APP"; ls -R build/Build/Products | head -50; exit 1; }
+          echo "Bundle id: $(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")"
+          ls "$APP/Frameworks" "$APP/PlugIns"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry runner.ipa Payload)
+          ls -la out/runner.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-ipa
+          path: out/runner.ipa
+          retention-days: 30

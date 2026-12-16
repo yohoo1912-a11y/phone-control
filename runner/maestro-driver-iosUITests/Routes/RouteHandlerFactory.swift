@@ -44,6 +44,8 @@ class RouteHandlerFactory {
             return DragRouteHandler()
         case .hostInfo:
             return HostInfoHandler()
+        case .openURL:
+            return OpenURLHandler()
         }
     }
 }

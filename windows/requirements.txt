@@ -1,0 +1,6 @@
+# Versions this was built and tested against (Python 3.13, Windows 11).
+pymobiledevice3==11.77.5
+mcp==2.3.0
+httpx==0.29.0
+uvicorn==0.58.0
+pillow==13.0.0

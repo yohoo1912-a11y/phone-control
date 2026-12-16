@@ -1,6 +1,0 @@
-[2026-10-16T01:56:30.829Z] authorize: issued code for owner@example.com to Claude
-[2026-10-16T01:56:30.830Z] token: issued connector credential lnk_2eca75d20ff0b75b for owner@example.com
-[2026-10-16T01:56:30.831Z] mcp: tools/list from owner@example.com (claude)
-[2026-10-16T01:56:31.622Z] mcp: tools/call get_phone_status from owner@example.com (claude)
-[2026-10-16T01:56:32.939Z] mcp: tools/call get_run_status from owner@example.com (claude)
-[2026-10-16T01:56:32.940Z] mcp: tools/call get_phone_status from owner@example.com (claude)
