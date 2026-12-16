@@ -2,7 +2,7 @@
 # runner. Signing happens on Windows: Impactor (or Sideloadly) re-signs it with
 # your Apple ID while installing it on the phone. No Mac needed.
 #
-# Get the file:  gh run download --name runner-ipa --dir dist
+# Get the file:  gh run download --pattern "runner-ipa-*" --dir dist
 name: Build runner IPA
 
 on:
@@ -17,7 +17,13 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Two runner kinds in parallel: hosted macOS capacity is sometimes short on
+    # one of them. Either artifact works; they are the same build.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +56,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: runner-ipa
+          name: runner-ipa-${{ matrix.os }}
           path: out/runner.ipa
           retention-days: 30

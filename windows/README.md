@@ -12,7 +12,7 @@ Tested target: Windows 11, iPhone on iOS 27.3. Needs iOS 17.4 or later.
 3. **Build the runner:** push this repo to GitHub. The *Build runner IPA* workflow runs on
    macOS. Then:
    ```powershell
-   gh run download --name runner-ipa --dir dist
+   gh run download --pattern "runner-ipa-*" --dir dist
    ```
 4. **Install it:** open Impactor, sign in with your Apple ID, plug in the iPhone, choose
    `dist\runner.ipa`, install. Then on the phone:
