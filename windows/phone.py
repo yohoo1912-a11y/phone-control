@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from pathlib import Path
 import io
 import logging
 import time
@@ -32,7 +33,8 @@ from pymobiledevice3.services.mobile_image_mounter import auto_mount
 log = logging.getLogger("phone")
 
 RUNNER_PORT = 22087
-PAIRING_PORT = 49152
+PAIRING_PORT = 49152      # RemotePairing's usual port; the real one is discovered if it moved
+LOCKDOWN_PORT = 62078     # Wi-Fi sync (lockdown), never the pairing service
 TEST_TO_RUN = "maestro_driver_iosUITests/testHttpServer"
 TEST_BUNDLE_REL = "Frameworks/maestro-driver-iosUITests.framework"
 TESTMANAGERD = "com.apple.dt.testmanagerd.remote"
@@ -84,6 +86,22 @@ _CONTAINERS = {"Other", "Group", "Window", "Application", "ScrollView", "Table",
                "LayoutArea", "LayoutItem", "Any"}
 
 
+_PORT_FILE = Path(__file__).with_name("logs") / "pairing-port.txt"
+
+
+def _load_pair_port() -> int:
+    try:
+        return int(_PORT_FILE.read_text().strip())
+    except Exception:
+        return PAIRING_PORT
+
+
+def _save_pair_port(port: int) -> None:
+    with contextlib.suppress(Exception):
+        _PORT_FILE.parent.mkdir(exist_ok=True)
+        _PORT_FILE.write_text(str(port))
+
+
 class Phone:
     def __init__(self, cfg: PhoneConfig) -> None:
         self.cfg = cfg
@@ -106,6 +124,7 @@ class Phone:
         self.apps: dict[str, str] = {}               # bundle id → display name
         self.last_ok = 0.0
         self.last_used = 0.0                         # last tool call (monotonic)
+        self.pair_port = _load_pair_port()           # iOS picks this port; it can change
         self.last_error: Optional[str] = None
 
     # ── health ────────────────────────────────────────────────────────────
@@ -123,13 +142,45 @@ class Phone:
             pass
         return False
 
-    async def pairing_port_open(self) -> bool:
+    async def _port_open(self, port: int, timeout: float = 4.0) -> bool:
         try:
-            _, w = await asyncio.wait_for(asyncio.open_connection(self.cfg.address, PAIRING_PORT), 4.0)
+            _, w = await asyncio.wait_for(asyncio.open_connection(self.cfg.address, port), timeout)
             w.close()
             return True
         except Exception:
             return False
+
+    async def pairing_port_open(self) -> bool:
+        if await self._port_open(self.pair_port):
+            return True
+        return bool(await self._find_pairing_ports())
+
+    async def _find_pairing_ports(self) -> list[int]:
+        """iOS gives the RemotePairing service a new port now and then (49152 is only the
+        usual one). Find it: Bonjour first (same Wi-Fi, instant), else scan the phone's
+        dynamic port range over Tailscale (~15 s). Returns open candidate ports."""
+        try:
+            from pymobiledevice3.bonjour import browse_remotepairing
+            found = []
+            for inst in await asyncio.wait_for(browse_remotepairing(timeout=3), 6):
+                if inst.port not in found and await self._port_open(inst.port, 2.0):
+                    found.append(inst.port)
+            if found:
+                log.info("pairing port from bonjour: %s", found)
+                return found
+        except Exception as e:
+            log.info("bonjour lookup failed: %s", e)
+        log.info("scanning %s for the pairing port", self.cfg.address)
+        sem = asyncio.Semaphore(1500)
+
+        async def probe(p: int) -> Optional[int]:
+            async with sem:
+                return p if await self._port_open(p, 1.0) else None
+
+        ports = [p for p in range(49152, 65536) if p != LOCKDOWN_PORT]
+        found = [p for p in await asyncio.gather(*(probe(p) for p in ports)) if p]
+        log.info("open ports found by scan: %s", found)
+        return found
 
     async def status(self) -> dict[str, Any]:
         runner = await self.runner_alive()
@@ -178,20 +229,30 @@ class Phone:
             except Exception:
                 log.info("tunnel went stale; rebuilding")
                 await self._drop_tunnel()
-        if not await self.pairing_port_open():
+        candidates = [self.pair_port] if await self._port_open(self.pair_port) else await self._find_pairing_ports()
+        if not candidates:
             raise PhoneError(
                 "The phone isn't answering on Wi-Fi. A new session needs the phone on Wi-Fi with the "
                 "Tailscale VPN connected (cellular can't start one). Check both, then retry.")
-        log.info("opening userspace tunnel to %s:%d", self.cfg.address, PAIRING_PORT)
-        tunnel = UserspaceRsdTunnel(serial=self.cfg.udid, remotepairing_address=(self.cfg.address, PAIRING_PORT))
-        try:
-            self.rsd = await asyncio.wait_for(tunnel.aopen(), 45)
-        except Exception as e:
-            with contextlib.suppress(Exception):
-                await tunnel.aclose()
+        last: Optional[Exception] = None
+        for port in candidates[:6]:
+            log.info("opening userspace tunnel to %s:%d", self.cfg.address, port)
+            tunnel = UserspaceRsdTunnel(serial=self.cfg.udid, remotepairing_address=(self.cfg.address, port))
+            try:
+                self.rsd = await asyncio.wait_for(tunnel.aopen(), 45)
+                if port != self.pair_port:
+                    self.pair_port = port
+                    _save_pair_port(port)
+                break
+            except Exception as e:
+                last = e
+                log.info("port %d is not the pairing service (%s)", port, type(e).__name__)
+                with contextlib.suppress(Exception):
+                    await tunnel.aclose()
+        else:
             raise PhoneError(
-                f"Tunnel to the phone failed ({type(e).__name__}: {e}). If the phone was just restarted, "
-                "unlock it once. If this keeps happening, re-pair it over USB (see windows/README.md).") from e
+                f"Tunnel to the phone failed ({type(last).__name__}: {last}). If the phone was just restarted, "
+                "unlock it once. If this keeps happening, re-pair it over USB (see windows/README.md).") from last
         self.tunnel = tunnel
         log.info("tunnel up (iOS %s)", self.rsd.product_version)
         await self._start_relay()
